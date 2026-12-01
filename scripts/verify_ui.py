@@ -38,39 +38,54 @@ class Browser:
             or shutil.which("chromium")
             or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
         )
-        self.process = subprocess.Popen(
-            [
-                chrome,
-                "--headless",
-                "--disable-gpu",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--no-sandbox",
-                f"--remote-debugging-port={port}",
-                f"--remote-allow-origins=http://127.0.0.1:{port}",
-                "--user-data-dir=" + self.folder.name,
-                "about:blank",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        self.browser_log = tempfile.TemporaryFile()
+        try:
+            self.process = subprocess.Popen(
+                [
+                    chrome,
+                    "--headless",
+                    "--disable-gpu",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--no-sandbox",
+                    f"--remote-debugging-port={port}",
+                    f"--remote-allow-origins=http://127.0.0.1:{port}",
+                    "--user-data-dir=" + self.folder.name,
+                    "about:blank",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=self.browser_log,
+                start_new_session=True,
+            )
+        except OSError:
+            self.browser_log.close()
+            self.folder.cleanup()
+            raise
         self.id = 0
         self.events = []
-        for _ in range(200):
-            try:
-                pages = json.load(urlopen(f"http://127.0.0.1:{port}/json", timeout=1))
-                page = next(p for p in pages if p["type"] == "page")
-                break
-            except (OSError, StopIteration):
-                time.sleep(0.05)
-        else:
-            raise RuntimeError("Chrome did not expose a page")
-        self.ws = websocket.create_connection(
-            page["webSocketDebuggerUrl"], origin=f"http://127.0.0.1:{port}", timeout=60
-        )
-        for command in ["Page.enable", "Runtime.enable", "Log.enable"]:
-            self.call(command)
+        try:
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                if self.process.poll() is not None:
+                    raise RuntimeError(f"Chrome exited with status {self.process.returncode}")
+                try:
+                    pages = json.load(urlopen(f"http://127.0.0.1:{port}/json", timeout=1))
+                    page = next(p for p in pages if p["type"] == "page")
+                    break
+                except (OSError, StopIteration):
+                    time.sleep(0.1)
+            else:
+                raise RuntimeError("Chrome did not expose a page within 45 seconds")
+            self.ws = websocket.create_connection(
+                page["webSocketDebuggerUrl"], origin=f"http://127.0.0.1:{port}", timeout=60
+            )
+            for command in ["Page.enable", "Runtime.enable", "Log.enable"]:
+                self.call(command)
+        except Exception as error:
+            self.browser_log.seek(0)
+            diagnostics = self.browser_log.read().decode("utf-8", errors="replace")[-4000:]
+            self.close()
+            raise RuntimeError(f"Browser startup failed: {error}\nChrome output:\n{diagnostics}") from error
 
     def call(self, method, params=None):
         self.id += 1
@@ -150,6 +165,7 @@ class Browser:
                 os.killpg(self.process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        self.browser_log.close()
         for attempt in range(20):
             try:
                 self.folder.cleanup()
