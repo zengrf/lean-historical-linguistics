@@ -98,8 +98,10 @@ root. On macOS 10, substitute `v4.19.0` for `v4.34.1` in both commands.
 
 ```bash
 export ELAN_HOME="$PWD/.tools/elan"
-.tools/elan/bin/lake +leanprover/lean4:v4.34.1 -d lean build
-.tools/elan/bin/lake +leanprover/lean4:v4.34.1 -d lean env lean Audit.lean > /tmp/comparative-axioms.txt
+cd lean
+../.tools/elan/bin/lake +leanprover/lean4:v4.34.1 build
+../.tools/elan/bin/lake +leanprover/lean4:v4.34.1 env lean Audit.lean > /tmp/comparative-axioms.txt
+cd ..
 .venv/bin/python scripts/check_proofs.py /tmp/comparative-axioms.txt
 ```
 
